@@ -13,6 +13,13 @@ _pending = {}
 _client_cache = {}
 _loops = {}
 _active_phone = None
+ACTIVE_FILE = "active_phone.txt"
+def _save_active(ph):
+    try: open(ACTIVE_FILE,"w").write(ph or "")
+    except: pass
+def _load_active():
+    try: return open(ACTIVE_FILE).read().strip() or None
+    except: return None
 
 def _dir(phone):
     p = phone.replace("+", "").replace(" ", "")
@@ -133,6 +140,7 @@ def tg_verify():
 
     open(_sess_path(phone), "w").write(sess)
     _active_phone = phone
+    _save_active(phone)
     return jsonify({"ok": True, "phone": phone,
                     "name": getattr(me, "first_name", "User") or "User"})
 
@@ -162,6 +170,7 @@ def tg_select():
     global _active_phone
     _active_phone = (request.json.get("phone") or "").strip()
     if not _active_phone.startswith("+"): _active_phone = "+" + _active_phone
+    _save_active(_active_phone)
     return jsonify({"ok": True, "active": _active_phone})
 
 def _client_or_fail():
@@ -299,6 +308,22 @@ def health():
 @app.route("/dashboard")
 def dashboard():
     return send_file("dashboard.html")
+
+_active_phone = _load_active()
+
+@app.route("/tg/auto_select", methods=["POST"])
+def tg_auto_select():
+    global _active_phone
+    if _active_phone:
+        return jsonify({"ok": True, "active": _active_phone})
+    if os.path.exists(BASE):
+        for p in os.listdir(BASE):
+            ph = "+" + p
+            if os.path.exists(_sess_path(ph)):
+                _active_phone = ph
+                _save_active(ph)
+                return jsonify({"ok": True, "active": _active_phone})
+    return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 if __name__ == "__main__":
     print("Server starting...")
