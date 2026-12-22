@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto IG Panel</title>
+<style>
+  body { margin:0; font-family:sans-serif; background:#121826; color:#fff; padding:14px; }
+  .box { background:#1E2A3A; padding:12px; border-radius:8px; margin:8px 0; white-space:pre-wrap; }
+  .row { display:flex; gap:8px; margin:8px 0; }
+  button { flex:1; padding:12px; border:none; border-radius:8px; font-weight:bold; }
+  .green { background:#4CAF50; color:#fff; }
+  .orange { background:#FF5722; color:#fff; }
+  .status { color:#4CAF50; font-weight:bold; margin-bottom:8px; }
+</style>
+</head>
+<body>
+
+<h3>Astronix Auto IG (Mobile)</h3>
+<div class="status">TG Connected ✓ (@PayGoeasy_bot)</div>
+
+<div class="box" id="counter">0 Account | 0 Failed</div>
+<div class="box" id="log">অপেক্ষা করছে...</div>
+<div class="box" id="dataBox">ডাটা: —</div>
+
+<div class="row">
+  <button class="green" onclick="getDataAndFill()">📥 Get Data & Fill</button>
+  <button class="orange" onclick="confirmReg()">✅ Confirm</button>
+</div>
+
+<script>
+let success = 0, failed = 0;
+let current = null;
+const SERVER = window.location.origin;
+
+function log(m){ document.getElementById("log").innerText = m; }
+
+async function getDataAndFill() {
+  log("বট থেকে ডাটা আনছি...");
+  try {
+    const res = await fetch(SERVER + "/get_data");
+    const j = await res.json();
+    if (j.data) {
+      current = j.data;
+      document.getElementById("dataBox").innerText =
+        "Email: " + current.email +
+        "\nUser: " + current.username +
+        "\nPass: " + current.password +
+        "\nName: " + current.fullname;
+      log("✅ ডাটা পাওয়া গেছে, Instagram-এ পাঠাচ্ছি...");
+
+      if (window.AndroidBridge) {
+        AndroidBridge.fillForm(
+          current.email,
+          current.password,
+          current.username,
+          current.fullname
+        );
+      } else {
+        log("অ্যাপের ভেতর থেকে খুলুন");
+      }
+    } else {
+      log("❌ ডাটা পাওয়া যায়নি");
+    }
+  } catch(e) { log("সার্ভার কানেক্ট হয়নি: " + e); }
+}
+
+async function confirmReg() {
+  if (!current) { log("আগে ডাটা নিন"); return; }
+  try {
+    const res = await fetch(SERVER + "/confirm/" + current.username);
+    const j = await res.json();
+    if (j.ok) { success++; log("✅ কনফার্ম হলো"); }
+    else { failed++; log("❌ কনফার্ম হয়নি"); }
+    document.getElementById("counter").innerText =
+      success + " Account | " + failed + " Failed";
+  } catch(e) { log("কনফার্ম এরর: " + e); }
+}
+
+async function getCodeAndSend() {
+  try {
+    const res = await fetch(SERVER + "/get_code");
+    const j = await res.json();
+    if (j.code) {
+      if (window.AndroidBridge) {
+        AndroidBridge.fillCode(j.code);
+      }
+    }
+  } catch(e) {}
+}
+</script>
+
+</body>
+</html>
