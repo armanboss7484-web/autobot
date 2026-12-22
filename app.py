@@ -87,18 +87,20 @@ def tg_add_number():
         return jsonify({"ok": True, "already": True, "phone": phone})
     _save_meta(phone, api_id, api_hash)
 
+    lp = asyncio.new_event_loop()
+    _loops[phone] = lp
+    cl = TelegramClient(StringSession(), api_id, api_hash)
+
     async def _go():
-        cl = TelegramClient(StringSession(), api_id, api_hash)
         await cl.connect()
         sent = await cl.send_code_request(phone)
-        return cl, sent.phone_code_hash
+        return sent.phone_code_hash
 
-    lp = asyncio.new_event_loop()
     try:
-        cl, h = lp.run_until_complete(_go())
-    finally:
-        lp.close()
-    _pending[phone] = {"client": cl, "hash": h}
+        h = lp.run_until_complete(_go())
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+    _pending[phone] = {"client": cl, "hash": h, "loop": lp}
     return jsonify({"ok": True, "phone": phone})
 
 @app.route("/tg/verify", methods=["POST"])
@@ -112,23 +114,24 @@ def tg_verify():
     if not e:
         return jsonify({"ok": False, "error": "আগে নাম্বার দিন"})
 
+    lp = e["loop"]
+    cl = e["client"]
+
     async def _go():
-        cl = e["client"]
         await cl.sign_in(phone, code, phone_code_hash=e["hash"])
         me = await cl.get_me()
         sess = cl.session.save()
         await cl.disconnect()
         return sess, me
 
-    lp = asyncio.new_event_loop()
     try:
         sess, me = lp.run_until_complete(_go())
     except Exception as ex:
         return jsonify({"ok": False, "error": str(ex)})
     finally:
-        lp.close()
+        _pending.pop(phone, None)
+
     open(_sess_path(phone), "w").write(sess)
-    _pending.pop(phone, None)
     _active_phone = phone
     return jsonify({"ok": True, "phone": phone,
                     "name": getattr(me, "first_name", "User") or "User"})
@@ -298,5 +301,5 @@ def dashboard():
     return send_file("dashboard.html")
 
 if __name__ == "__main__":
-    print("সার্ভার চালু হচ্ছে...")
+    print("Server starting...")
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
