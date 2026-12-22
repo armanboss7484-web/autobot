@@ -1,93 +1,168 @@
 <!DOCTYPE html>
-<html>
+<html lang="bn">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Auto IG Panel</title>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Astronix Auto IG (Mobile)</title>
 <style>
-  body { margin:0; font-family:sans-serif; background:#121826; color:#fff; padding:14px; }
-  .box { background:#1E2A3A; padding:12px; border-radius:8px; margin:8px 0; white-space:pre-wrap; }
-  .row { display:flex; gap:8px; margin:8px 0; }
-  button { flex:1; padding:12px; border:none; border-radius:8px; font-weight:bold; }
-  .green { background:#4CAF50; color:#fff; }
-  .orange { background:#FF5722; color:#fff; }
-  .status { color:#4CAF50; font-weight:bold; margin-bottom:8px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0D1117; color: #C9D1D9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 16px; min-height: 100vh;
+  }
+  h1 { color: #58A6FF; font-size: 22px; margin-bottom: 8px; }
+  .status { color: #3FB950; font-size: 14px; font-weight: 600; margin-bottom: 14px; }
+  .card {
+    background: #161B22; border: 1px solid #30363D; border-radius: 12px;
+    padding: 14px; margin-bottom: 12px; font-size: 14px;
+  }
+  .counter { font-size: 18px; font-weight: 700; color: #E6EDF3; }
+  .logbox {
+    background: #0D1117; border: 1px solid #30363D; border-radius: 8px;
+    padding: 10px; font-family: monospace; font-size: 12px;
+    color: #7EE787; max-height: 120px; overflow-y: auto;
+  }
+  .row { display: flex; gap: 10px; margin-top: 8px; }
+  button {
+    flex: 1; padding: 14px; border: none; border-radius: 12px;
+    font-size: 15px; font-weight: 700; color: #fff; cursor: pointer;
+  }
+  .btn-green { background: #238636; }
+  .btn-orange { background: #DA3633; }
+  .data-box {
+    background: #21262D; border-radius: 10px; padding: 10px;
+    font-family: monospace; font-size: 12px; color: #C9D1D9;
+    margin-top: 8px; white-space: pre-wrap; word-break: break-all;
+  }
 </style>
 </head>
 <body>
 
-<h3>Astronix Auto IG (Mobile)</h3>
-<div class="status">TG Connected ✓ (@PayGoeasy_bot)</div>
+<h1>Astronix Auto IG (Mobile)</h1>
+<div class="status" id="tgStatus">TG Connected ✓ (@PayGoeasy_bot)</div>
 
-<div class="box" id="counter">0 Account | 0 Failed</div>
-<div class="box" id="log">অপেক্ষা করছে...</div>
-<div class="box" id="dataBox">ডাটা: —</div>
+<div class="card">
+  <div class="counter" id="counter">0 Account | 0 Failed</div>
+</div>
+
+<div class="card" id="statusMsg">সার্ভার কানেক্ট হয়েছে</div>
+
+<div class="card">
+  <div>ডাটা:</div>
+  <div class="data-box" id="dataBox">—</div>
+</div>
 
 <div class="row">
-  <button class="green" onclick="getDataAndFill()">📥 Get Data & Fill</button>
-  <button class="orange" onclick="confirmReg()">✅ Confirm</button>
+  <button class="btn-green" onclick="getDataAndFill()">📥 Get Data &amp; Fill</button>
+  <button class="btn-orange" onclick="confirmReg()">✅ Confirm</button>
+</div>
+
+<div class="card" style="margin-top:12px">
+  <div style="font-size:12px;color:#8B949E;margin-bottom:6px">Log</div>
+  <div class="logbox" id="logBox"></div>
 </div>
 
 <script>
-let success = 0, failed = 0;
-let current = null;
 const SERVER = window.location.origin;
+let current = null;
+let success = 0;
+let failed = 0;
 
-function log(m){ document.getElementById("log").innerText = m; }
+function log(msg) {
+  const box = document.getElementById("logBox");
+  const line = document.createElement("div");
+  line.textContent = msg;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+}
+
+function setStatus(msg) {
+  document.getElementById("statusMsg").textContent = msg;
+}
+
+function updateCounter() {
+  document.getElementById("counter").textContent =
+    success + " Account | " + failed + " Failed";
+}
+
+async function safeJson(url, opts) {
+  try {
+    const res = await fetch(url, opts);
+    const txt = await res.text();
+    try {
+      return JSON.parse(txt);
+    } catch (e) {
+      log("⚠️ সার্ভার HTML দিয়েছে (Render ঘুম?), আবার চেষ্টা করছি");
+      return null;
+    }
+  } catch (e) {
+    log("⚠️ নেটওয়ার্ক সমস্যা: " + e);
+    return null;
+  }
+}
 
 async function getDataAndFill() {
-  log("বট থেকে ডাটা আনছি...");
-  try {
-    const res = await fetch(SERVER + "/get_data");
-    const j = await res.json();
-    if (j.data) {
-      current = j.data;
-      document.getElementById("dataBox").innerText =
-        "Email: " + current.email +
-        "\nUser: " + current.username +
-        "\nPass: " + current.password +
-        "\nName: " + current.fullname;
-      log("✅ ডাটা পাওয়া গেছে, Instagram-এ পাঠাচ্ছি...");
+  setStatus("ডাটা আনছি...");
+  log("get_data কল করছি...");
 
-      if (window.AndroidBridge) {
-        AndroidBridge.fillForm(
-          current.email,
-          current.password,
-          current.username,
-          current.fullname
-        );
-      } else {
-        log("অ্যাপের ভেতর থেকে খুলুন");
-      }
-    } else {
-      log("❌ ডাটা পাওয়া যায়নি");
-    }
-  } catch(e) { log("সার্ভার কানেক্ট হয়নি: " + e); }
+  let j = await safeJson(SERVER + "/get_data");
+  if (!j) {
+    setTimeout(getDataAndFill, 4000);
+    return;
+  }
+
+  if (!j.data) {
+    setStatus("ডাটা পাওয়া যায়নি, আবার চেষ্টা করছি");
+    log("ডাটা পাওয়া যায়নি");
+    setTimeout(getDataAndFill, 3000);
+    return;
+  }
+
+  current = j.data;
+  document.getElementById("dataBox").textContent =
+    "User: " + current.username +
+    "\nPass: " + current.password +
+    "\nEmail: " + current.email +
+    "\nName: " + current.fullname;
+
+  setStatus("ডাটা পাওয়া গেছে ✓");
+  log("ডাটা পাওয়া গেছে: " + current.username);
+
+  if (window.AndroidBridge && window.AndroidBridge.fillForm) {
+    window.AndroidBridge.fillForm(
+      current.email,
+      current.password,
+      current.username,
+      current.fullname
+    );
+  }
 }
 
 async function confirmReg() {
   if (!current) { log("আগে ডাটা নিন"); return; }
-  try {
-    const res = await fetch(SERVER + "/confirm/" + current.username);
-    const j = await res.json();
-    if (j.ok) { success++; log("✅ কনফার্ম হলো"); }
-    else { failed++; log("❌ কনফার্ম হয়নি"); }
-    document.getElementById("counter").innerText =
-      success + " Account | " + failed + " Failed";
-  } catch(e) { log("কনফার্ম এরর: " + e); }
+  log("confirm কল করছি...");
+  let j = await safeJson(SERVER + "/confirm/" + encodeURIComponent(current.username));
+  if (!j) {
+    log("confirm ব্যর্থ, আবার চেষ্টা");
+    return;
+  }
+  if (j.ok) {
+    success++;
+    log("✅ কনফার্ম হলো");
+  } else {
+    failed++;
+    log("❌ কনফার্ম হয়নি");
+  }
+  updateCounter();
 }
 
-async function getCodeAndSend() {
-  try {
-    const res = await fetch(SERVER + "/get_code");
-    const j = await res.json();
-    if (j.code) {
-      if (window.AndroidBridge) {
-        AndroidBridge.fillCode(j.code);
-      }
-    }
-  } catch(e) {}
-}
+// Periodic keepalive
+setInterval(async () => {
+  await safeJson(SERVER + "/health");
+}, 4 * 60 * 1000);
+
+log("Dashboard Ready ✓");
 </script>
 
 </body>
