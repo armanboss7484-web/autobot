@@ -13,9 +13,10 @@ _pending = {}
 _client_cache = {}
 _loops = {}
 _active_phone = None
+
 ACTIVE_FILE = "active_phone.txt"
 def _save_active(ph):
-    try: open(ACTIVE_FILE,"w").write(ph or "")
+    try: open(ACTIVE_FILE, "w").write(ph or "")
     except: pass
 def _load_active():
     try: return open(ACTIVE_FILE).read().strip() or None
@@ -173,6 +174,20 @@ def tg_select():
     _save_active(_active_phone)
     return jsonify({"ok": True, "active": _active_phone})
 
+@app.route("/tg/auto_select", methods=["POST"])
+def tg_auto_select():
+    global _active_phone
+    if _active_phone:
+        return jsonify({"ok": True, "active": _active_phone})
+    if os.path.exists(BASE):
+        for p in os.listdir(BASE):
+            ph = "+" + p
+            if os.path.exists(_sess_path(ph)):
+                _active_phone = ph
+                _save_active(ph)
+                return jsonify({"ok": True, "active": _active_phone})
+    return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
+
 def _client_or_fail():
     if not _active_phone:
         return None, jsonify({"error": "কোনো নাম্বার সিলেক্ট করা নেই"})
@@ -310,20 +325,6 @@ def dashboard():
     return send_file("dashboard.html")
 
 _active_phone = _load_active()
-
-@app.route("/tg/auto_select", methods=["POST"])
-def tg_auto_select():
-    global _active_phone
-    if _active_phone:
-        return jsonify({"ok": True, "active": _active_phone})
-    if os.path.exists(BASE):
-        for p in os.listdir(BASE):
-            ph = "+" + p
-            if os.path.exists(_sess_path(ph)):
-                _active_phone = ph
-                _save_active(ph)
-                return jsonify({"ok": True, "active": _active_phone})
-    return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 if __name__ == "__main__":
     print("Server starting...")
