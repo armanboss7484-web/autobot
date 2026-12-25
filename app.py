@@ -2,40 +2,12 @@ from flask import Flask, jsonify, request, send_file
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 import asyncio, re, time, os, json, shutil
-from pymongo import MongoClient
 
 app = Flask(__name__)
 
 BOT = "@PayGoeasy_bot"
-BASE = "tg_users"
+BASE = os.environ.get("TG_DATA_DIR", "tg_users")
 os.makedirs(BASE, exist_ok=True)
-
-MONGO_URI = os.environ.get("MONGO_URI", "")
-_mongo_client = None
-_mongo_db = None
-
-def _init_mongo():
-    global _mongo_client, _mongo_db
-    if _mongo_db is not None:
-        return
-    if not MONGO_URI:
-        print("MONGO_URI is empty!")
-        return
-    try:
-        print("Trying MongoDB with uri len", len(MONGO_URI))
-        _mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=10000)
-        _db = _mongo_client.get_default_database()
-        if _db is None:
-            _mongo_db = _mongo_client["novax"]
-        else:
-            _mongo_db = _db
-        _mongo_db.command("ping")
-        print("MongoDB connected:", _mongo_db.name)
-    except Exception as e:
-        print("MongoDB init error:", e)
-        _mongo_db = None
-
-_init_mongo()
 
 _pending = {}
 _client_cache = {}
@@ -50,84 +22,6 @@ def _dev():
     if not d:
         d = request.args.get("device_id")
     return (d or "default").strip()
-
-def _col_accounts():
-    _init_mongo()
-    if _mongo_db is None: return None
-    return _mongo_db["accounts"]
-
-def _col_active():
-    _init_mongo()
-    if _mongo_db is None: return None
-    return _mongo_db["active"]
-
-def _db_save_account(device_id, phone, api_id, api_hash, sess):
-    c = _col_accounts()
-    if c is None: return
-    try:
-        c.update_one(
-            {"device_id": device_id, "phone": phone},
-            {"$set": {"device_id": device_id, "phone": phone,
-                      "api_id": api_id, "api_hash": api_hash, "session": sess}},
-            upsert=True
-        )
-    except Exception as e:
-        print("db_save_account err:", e)
-
-def _db_get_account(device_id, phone):
-    c = _col_accounts()
-    if c is None: return None
-    try:
-        return c.find_one({"device_id": device_id, "phone": phone})
-    except Exception as e:
-        print("db_get_account err:", e)
-        return None
-
-def _db_delete_account(device_id, phone):
-    c = _col_accounts()
-    if c is None: return
-    try:
-        c.delete_one({"device_id": device_id, "phone": phone})
-    except Exception as e:
-        print("db_delete_account err:", e)
-
-def _db_list_accounts(device_id):
-    c = _col_accounts()
-    if c is None: return []
-    try:
-        return list(c.find({"device_id": device_id}))
-    except Exception as e:
-        print("db_list_accounts err:", e)
-        return []
-
-def _db_set_active(device_id, phone):
-    c = _col_active()
-    if c is None: return
-    try:
-        c.update_one({"device_id": device_id},
-                     {"$set": {"device_id": device_id, "phone": phone}},
-                     upsert=True)
-    except Exception as e:
-        print("db_set_active err:", e)
-
-def _db_get_active(device_id):
-    c = _col_active()
-    if c is None: return None
-    try:
-        doc = c.find_one({"device_id": device_id})
-        if doc is None: return None
-        return doc.get("phone")
-    except Exception as e:
-        print("db_get_active err:", e)
-        return None
-
-def _db_clear_accounts(device_id):
-    c = _col_accounts()
-    if c is None: return
-    try:
-        c.delete_many({"device_id": device_id})
-    except Exception as e:
-        print("db_clear_accounts err:", e)
 
 def _dev_dir(device_id):
     d = os.path.join(BASE, device_id.replace("/", "_"))
@@ -173,16 +67,10 @@ def _store_session(device_id, phone, api_id, api_hash, sess):
     try: open(_sess_path(device_id, phone), "w").write(sess)
     except: pass
     _save_meta(device_id, phone, api_id, api_hash)
-    _db_save_account(device_id, phone, api_id, api_hash, sess)
 
 def _get_session_info(device_id, phone):
-    doc = _db_get_account(device_id, phone)
-    if doc is not None and doc.get("session"):
-        return {"session": doc["session"], "api_id": doc.get("api_id"),
-                "api_hash": doc.get("api_hash"), "phone": phone}
     if os.path.exists(_sess_path(device_id, phone)):
-        meta = _load_meta(device_id, phone)
-        if meta is None: meta = {}
+        meta = _load_meta(device_id, phone) or {}
         return {"session": open(_sess_path(device_id, phone)).read().strip(),
                 "api_id": meta.get("api_id"), "api_hash": meta.get("api_hash"),
                 "phone": phone}
@@ -230,8 +118,7 @@ async def click_button(c, entity, keyword):
 @app.route("/tg/add_number", methods=["POST"])
 def tg_add_number():
     device_id = _dev()
-    d = request.json
-    if d is None: d = {}
+    d = request.json or {}
     phone = (d.get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     try:
@@ -244,11 +131,9 @@ def tg_add_number():
 
     if _get_session_info(device_id, phone) is not None:
         _save_active(device_id, phone)
-        _db_set_active(device_id, phone)
         _active_map[device_id] = phone
         return jsonify({"ok": True, "already": True, "phone": phone})
 
-    _db_clear_accounts(device_id)
     dev_path = _dev_dir(device_id)
     for item in os.listdir(dev_path):
         full = os.path.join(dev_path, item)
@@ -276,8 +161,7 @@ def tg_add_number():
 @app.route("/tg/verify", methods=["POST"])
 def tg_verify():
     device_id = _dev()
-    d = request.json
-    if d is None: d = {}
+    d = request.json or {}
     phone = (d.get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     api_id = d.get("api_id")
@@ -308,7 +192,6 @@ def tg_verify():
     _store_session(device_id, phone, int(api_id), str(api_hash), sess)
     _active_map[device_id] = phone
     _save_active(device_id, phone)
-    _db_set_active(device_id, phone)
     return jsonify({"ok": True, "phone": phone,
                     "name": getattr(me, "first_name", "User") or "User"})
 
@@ -316,12 +199,6 @@ def tg_verify():
 def tg_list():
     device_id = _dev()
     out = []
-    seen = set()
-    for doc in _db_list_accounts(device_id):
-        ph = doc.get("phone")
-        if ph is not None and ph not in seen:
-            seen.add(ph)
-            out.append({"phone": ph, "connected": True})
     dev_path = _dev_dir(device_id)
     if os.path.exists(dev_path):
         for p in os.listdir(dev_path):
@@ -329,23 +206,18 @@ def tg_list():
             full = os.path.join(dev_path, p)
             if not os.path.isdir(full): continue
             ph = "+" + p
-            if ph not in seen and os.path.exists(_sess_path(device_id, ph)):
-                seen.add(ph)
+            if os.path.exists(_sess_path(device_id, ph)):
                 out.append({"phone": ph, "connected": True})
     return jsonify({"accounts": out})
 
 @app.route("/tg/remove", methods=["POST"])
 def tg_remove():
     device_id = _dev()
-    d = request.json
-    if d is None: d = {}
-    phone = d.get("phone") or ""
-    phone = phone.strip()
+    phone = ((request.json or {}).get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     pdir = _phone_dir(device_id, phone)
     shutil.rmtree(pdir, ignore_errors=True)
     _client_cache.pop(f"{device_id}:{phone}", None)
-    _db_delete_account(device_id, phone)
     if _load_active(device_id) == phone:
         _save_active(device_id, "")
     if _active_map.get(device_id) == phone:
@@ -355,13 +227,10 @@ def tg_remove():
 @app.route("/tg/set_active", methods=["POST"])
 def tg_set_active():
     device_id = _dev()
-    d = request.json
-    if d is None: d = {}
-    phone = (d.get("phone") or "").strip()
+    phone = ((request.json or {}).get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     _active_map[device_id] = phone
     _save_active(device_id, phone)
-    _db_set_active(device_id, phone)
     return jsonify({"ok": True, "active": phone})
 
 @app.route("/tg/select", methods=["POST"])
@@ -369,21 +238,10 @@ def tg_select():
     return tg_set_active()
 
 def _resolve_active(device_id):
-    ph = _active_map.get(device_id)
-    if ph is None:
-        ph = _load_active(device_id)
-    if ph is None:
-        ph = _db_get_active(device_id)
-    if ph is not None:
+    ph = _active_map.get(device_id) or _load_active(device_id)
+    if ph:
         _active_map[device_id] = ph
         return ph
-    for doc in _db_list_accounts(device_id):
-        phone = doc.get("phone")
-        if phone is not None:
-            _active_map[device_id] = phone
-            _save_active(device_id, phone)
-            _db_set_active(device_id, phone)
-            return phone
     dev_path = _dev_dir(device_id)
     if os.path.exists(dev_path):
         for p in os.listdir(dev_path):
@@ -393,7 +251,6 @@ def _resolve_active(device_id):
             if os.path.exists(_sess_path(device_id, phone)):
                 _active_map[device_id] = phone
                 _save_active(device_id, phone)
-                _db_set_active(device_id, phone)
                 return phone
     return None
 
@@ -401,24 +258,24 @@ def _resolve_active(device_id):
 def tg_auto_select():
     device_id = _dev()
     ph = _resolve_active(device_id)
-    if ph is not None:
+    if ph:
         return jsonify({"ok": True, "active": ph})
     return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 def _client_or_fail():
     device_id = _dev()
     phone = _resolve_active(device_id)
-    if phone is None:
+    if not phone:
         return None, device_id, None, jsonify({"error": "কোনো নাম্বার সিলেক্ট করা নেই"})
     c = get_client(device_id, phone)
-    if c is None:
+    if not c:
         return None, device_id, phone, jsonify({"error": "এই নাম্বারের session নেই"})
     return c, device_id, phone, None
 
 @app.route("/get_data")
 def get_data():
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def fetch_data():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -447,7 +304,7 @@ def get_data():
 @app.route("/get_code")
 def get_code():
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def fetch_code():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -466,7 +323,7 @@ def get_code():
 @app.route("/get_extra_2fa_code")
 def get_extra_2fa_code():
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def fetch_extra():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -485,7 +342,7 @@ def get_extra_2fa_code():
 @app.route("/send_2fa_key/<path:key>")
 def send_2fa_key(key):
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def handle_key():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -505,7 +362,7 @@ def send_2fa_key(key):
 @app.route("/cancel_task")
 def cancel_task():
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def do_cancel():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -521,7 +378,7 @@ def cancel_task():
 @app.route("/confirm/<username>")
 def confirm(username):
     c, device_id, phone, err = _client_or_fail()
-    if err is not None: return err
+    if err: return err
     async def send_confirm():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
@@ -535,15 +392,14 @@ def confirm(username):
 
 @app.route("/health")
 def health():
-    _init_mongo()
     device_id = _dev()
     phone = _resolve_active(device_id)
-    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None})
+    return jsonify({"ok": True, "active": phone or "", "mongo": False, "storage": BASE})
 
 @app.route("/dashboard")
 def dashboard():
     return send_file("dashboard.html")
 
 if __name__ == "__main__":
-    print("Server starting...")
+    print("Server starting... BASE=", BASE)
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
