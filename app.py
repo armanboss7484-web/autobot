@@ -1,7 +1,7 @@
 from flask import Flask, jsonify, request, send_file
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-import asyncio, re, time, os, json
+import asyncio, re, time, os, json, shutil
 
 app = Flask(__name__)
 
@@ -12,56 +12,76 @@ os.makedirs(BASE, exist_ok=True)
 _pending = {}
 _client_cache = {}
 _loops = {}
-_active_phone = None
+_active_map = {}
 
-ACTIVE_FILE = "active_phone.txt"
-def _save_active(ph):
-    try: open(ACTIVE_FILE, "w").write(ph or "")
-    except: pass
-def _load_active():
-    try: return open(ACTIVE_FILE).read().strip() or None
-    except: return None
+def _dev():
+    d = request.headers.get("X-Device-Id")
+    if not d and request.is_json:
+        try: d = request.json.get("device_id")
+        except: pass
+    if not d:
+        d = request.args.get("device_id")
+    return (d or "default").strip()
 
-def _dir(phone):
-    p = phone.replace("+", "").replace(" ", "")
-    d = os.path.join(BASE, p)
+def _dev_dir(device_id):
+    d = os.path.join(BASE, device_id.replace("/", "_"))
     os.makedirs(d, exist_ok=True)
     return d
 
-def _sess_path(phone): return os.path.join(_dir(phone), "session.txt")
-def _meta_path(phone): return os.path.join(_dir(phone), "meta.json")
+def _active_file(device_id):
+    return os.path.join(_dev_dir(device_id), "active.txt")
 
-def _save_meta(phone, api_id, api_hash):
+def _load_active(device_id):
+    p = _active_file(device_id)
+    if os.path.exists(p):
+        try: return open(p).read().strip() or None
+        except: return None
+    return None
+
+def _save_active(device_id, phone):
+    open(_active_file(device_id), "w").write(phone or "")
+
+def _phone_dir(device_id, phone):
+    p = phone.replace("+", "").replace(" ", "")
+    d = os.path.join(_dev_dir(device_id), p)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def _sess_path(device_id, phone): return os.path.join(_phone_dir(device_id, phone), "session.txt")
+def _meta_path(device_id, phone): return os.path.join(_phone_dir(device_id, phone), "meta.json")
+
+def _save_meta(device_id, phone, api_id, api_hash):
     json.dump({"api_id": api_id, "api_hash": api_hash, "phone": phone},
-              open(_meta_path(phone), "w"))
+              open(_meta_path(device_id, phone), "w"))
 
-def _load_meta(phone):
-    p = _meta_path(phone)
+def _load_meta(device_id, phone):
+    p = _meta_path(device_id, phone)
     if not os.path.exists(p): return None
     try: return json.load(open(p))
     except: return None
 
-def _get_loop(phone):
-    if phone not in _loops:
-        _loops[phone] = asyncio.new_event_loop()
-    return _loops[phone]
+def _get_loop(key):
+    if key not in _loops:
+        _loops[key] = asyncio.new_event_loop()
+    return _loops[key]
 
-def _run(phone, coro):
-    return _get_loop(phone).run_until_complete(coro)
+def _run(device_id, coro):
+    return _get_loop(device_id).run_until_complete(coro)
 
-def get_client(phone):
+def get_client(device_id, phone):
     phone = phone.strip()
     if not phone.startswith("+"): phone = "+" + phone
-    if phone in _client_cache:
-        return _client_cache[phone]
-    if not os.path.exists(_sess_path(phone)):
+    ck = f"{device_id}:{phone}"
+    if ck in _client_cache:
+        return _client_cache[ck]
+    if not os.path.exists(_sess_path(device_id, phone)):
         return None
-    meta = _load_meta(phone)
+    meta = _load_meta(device_id, phone)
     if not meta: return None
-    sess = open(_sess_path(phone)).read().strip()
+    sess = open(_sess_path(device_id, phone)).read().strip()
     c = TelegramClient(StringSession(sess), int(meta["api_id"]), meta["api_hash"],
                        sequential_updates=True, flood_sleep_threshold=60)
-    _client_cache[phone] = c
+    _client_cache[ck] = c
     return c
 
 async def _ensure_connected(c):
@@ -81,7 +101,8 @@ async def click_button(c, entity, keyword):
 
 @app.route("/tg/add_number", methods=["POST"])
 def tg_add_number():
-    d = request.json
+    device_id = _dev()
+    d = request.json or {}
     phone = (d.get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     try:
@@ -91,12 +112,22 @@ def tg_add_number():
     api_hash = (d.get("api_hash") or "").strip()
     if len(api_hash) < 20:
         return jsonify({"ok": False, "error": "api_hash সঠিক নয়"})
-    if os.path.exists(_sess_path(phone)):
+
+    if os.path.exists(_sess_path(device_id, phone)):
+        _save_active(device_id, phone)
+        _active_map[device_id] = phone
         return jsonify({"ok": True, "already": True, "phone": phone})
-    _save_meta(phone, api_id, api_hash)
+
+    dev_path = _dev_dir(device_id)
+    for item in os.listdir(dev_path):
+        full = os.path.join(dev_path, item)
+        if os.path.isdir(full) and not item.startswith("."):
+            shutil.rmtree(full, ignore_errors=True)
+
+    _save_meta(device_id, phone, api_id, api_hash)
 
     lp = asyncio.new_event_loop()
-    _loops[phone] = lp
+    _loops[device_id] = lp
     cl = TelegramClient(StringSession(), api_id, api_hash)
 
     async def _go():
@@ -108,17 +139,18 @@ def tg_add_number():
         h = lp.run_until_complete(_go())
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
-    _pending[phone] = {"client": cl, "hash": h, "loop": lp}
+    _pending[device_id + ":" + phone] = {"client": cl, "hash": h, "loop": lp, "phone": phone}
     return jsonify({"ok": True, "phone": phone})
 
 @app.route("/tg/verify", methods=["POST"])
 def tg_verify():
-    global _active_phone
-    d = request.json
+    device_id = _dev()
+    d = request.json or {}
     phone = (d.get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
     code = (d.get("code") or "").strip()
-    e = _pending.get(phone)
+    key = device_id + ":" + phone
+    e = _pending.get(key)
     if not e:
         return jsonify({"ok": False, "error": "আগে নাম্বার দিন"})
 
@@ -137,68 +169,89 @@ def tg_verify():
     except Exception as ex:
         return jsonify({"ok": False, "error": str(ex)})
     finally:
-        _pending.pop(phone, None)
+        _pending.pop(key, None)
 
-    open(_sess_path(phone), "w").write(sess)
-    _active_phone = phone
-    _save_active(phone)
+    open(_sess_path(device_id, phone), "w").write(sess)
+    _active_map[device_id] = phone
+    _save_active(device_id, phone)
     return jsonify({"ok": True, "phone": phone,
                     "name": getattr(me, "first_name", "User") or "User"})
 
 @app.route("/tg/list")
 def tg_list():
+    device_id = _dev()
     out = []
-    if os.path.exists(BASE):
-        for p in os.listdir(BASE):
+    dev_path = _dev_dir(device_id)
+    if os.path.exists(dev_path):
+        for p in os.listdir(dev_path):
+            if p.startswith("."): continue
+            full = os.path.join(dev_path, p)
+            if not os.path.isdir(full): continue
             ph = "+" + p
-            if os.path.exists(_sess_path(ph)):
+            if os.path.exists(_sess_path(device_id, ph)):
                 out.append({"phone": ph, "connected": True})
     return jsonify({"accounts": out})
 
 @app.route("/tg/remove", methods=["POST"])
 def tg_remove():
-    phone = (request.json.get("phone") or "").strip()
+    device_id = _dev()
+    phone = (request.json or {}).get("phone") or ""
+    phone = phone.strip()
     if not phone.startswith("+"): phone = "+" + phone
-    d = _dir(phone)
-    for f in ("session.txt", "meta.json"):
-        fp = os.path.join(d, f)
-        if os.path.exists(fp): os.remove(fp)
-    _client_cache.pop(phone, None)
+    d = _phone_dir(device_id, phone)
+    shutil.rmtree(d, ignore_errors=True)
+    _client_cache.pop(f"{device_id}:{phone}", None)
+    if _load_active(device_id) == phone:
+        _save_active(device_id, "")
+    if _active_map.get(device_id) == phone:
+        _active_map.pop(device_id, None)
     return jsonify({"ok": True})
+
+@app.route("/tg/set_active", methods=["POST"])
+def tg_set_active():
+    device_id = _dev()
+    phone = (request.json or {}).get("phone") or ""
+    phone = phone.strip()
+    if not phone.startswith("+"): phone = "+" + phone
+    _active_map[device_id] = phone
+    _save_active(device_id, phone)
+    return jsonify({"ok": True, "active": phone})
 
 @app.route("/tg/select", methods=["POST"])
 def tg_select():
-    global _active_phone
-    _active_phone = (request.json.get("phone") or "").strip()
-    if not _active_phone.startswith("+"): _active_phone = "+" + _active_phone
-    _save_active(_active_phone)
-    return jsonify({"ok": True, "active": _active_phone})
+    return tg_set_active()
 
 @app.route("/tg/auto_select", methods=["POST"])
 def tg_auto_select():
-    global _active_phone
-    if _active_phone:
-        return jsonify({"ok": True, "active": _active_phone})
-    if os.path.exists(BASE):
-        for p in os.listdir(BASE):
-            ph = "+" + p
-            if os.path.exists(_sess_path(ph)):
-                _active_phone = ph
-                _save_active(ph)
-                return jsonify({"ok": True, "active": _active_phone})
+    device_id = _dev()
+    ph = _active_map.get(device_id) or _load_active(device_id)
+    if ph:
+        return jsonify({"ok": True, "active": ph})
+    dev_path = _dev_dir(device_id)
+    if os.path.exists(dev_path):
+        for p in os.listdir(dev_path):
+            full = os.path.join(dev_path, p)
+            if not os.path.isdir(full): continue
+            phone = "+" + p
+            if os.path.exists(_sess_path(device_id, phone)):
+                _active_map[device_id] = phone
+                _save_active(device_id, phone)
+                return jsonify({"ok": True, "active": phone})
     return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 def _client_or_fail():
-    if not _active_phone:
-        return None, jsonify({"error": "কোনো নাম্বার সিলেক্ট করা নেই"})
-    c = get_client(_active_phone)
+    device_id = _dev()
+    phone = _active_map.get(device_id) or _load_active(device_id)
+    if not phone:
+        return None, device_id, None, jsonify({"error": "কোনো নাম্বার সিলেক্ট করা নেই"})
+    c = get_client(device_id, phone)
     if not c:
-        return None, jsonify({"error": "এই নাম্বারের session নেই"})
-    return c, None
+        return None, device_id, phone, jsonify({"error": "এই নাম্বারের session নেই"})
+    return c, device_id, phone, None
 
 @app.route("/get_data")
 def get_data():
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def fetch_data():
         await _ensure_connected(c)
@@ -222,12 +275,12 @@ def get_data():
                             "password": pwd.group(1).strip(),
                             "email": mail.group(1).strip()}
         return None
-    result = _run(_active_phone, fetch_data())
+    result = _run(device_id, fetch_data())
     return jsonify({"data": result})
 
 @app.route("/get_code")
 def get_code():
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def fetch_code():
         await _ensure_connected(c)
@@ -241,12 +294,12 @@ def get_code():
                 if m: return m[0]
             await asyncio.sleep(4)
         return None
-    code = _run(_active_phone, fetch_code())
+    code = _run(device_id, fetch_code())
     return jsonify({"code": code})
 
 @app.route("/get_extra_2fa_code")
 def get_extra_2fa_code():
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def fetch_extra():
         await _ensure_connected(c)
@@ -260,12 +313,12 @@ def get_extra_2fa_code():
                 if m: return m[0]
             await asyncio.sleep(4)
         return None
-    code = _run(_active_phone, fetch_extra())
+    code = _run(device_id, fetch_extra())
     return jsonify({"code": code})
 
 @app.route("/send_2fa_key/<path:key>")
 def send_2fa_key(key):
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def handle_key():
         await _ensure_connected(c)
@@ -280,12 +333,12 @@ def send_2fa_key(key):
                 if m: return m[0]
             await asyncio.sleep(3)
         return None
-    code = _run(_active_phone, handle_key())
+    code = _run(device_id, handle_key())
     return jsonify({"code": code})
 
 @app.route("/cancel_task")
 def cancel_task():
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def do_cancel():
         await _ensure_connected(c)
@@ -296,12 +349,12 @@ def cancel_task():
         except: pass
         await asyncio.sleep(2)
         return True
-    ok = _run(_active_phone, do_cancel())
+    ok = _run(device_id, do_cancel())
     return jsonify({"ok": ok})
 
 @app.route("/confirm/<username>")
 def confirm(username):
-    c, err = _client_or_fail()
+    c, device_id, phone, err = _client_or_fail()
     if err: return err
     async def send_confirm():
         await _ensure_connected(c)
@@ -311,18 +364,18 @@ def confirm(username):
         if not clicked:
             await c.send_message(entity, "Account registered")
         return True
-    ok = _run(_active_phone, send_confirm())
+    ok = _run(device_id, send_confirm())
     return jsonify({"ok": ok})
 
 @app.route("/health")
 def health():
-    return jsonify({"ok": True, "active": _active_phone})
+    device_id = _dev()
+    phone = _active_map.get(device_id) or _load_active(device_id)
+    return jsonify({"ok": True, "active": phone or ""})
 
 @app.route("/dashboard")
 def dashboard():
     return send_file("dashboard.html")
-
-_active_phone = _load_active()
 
 if __name__ == "__main__":
     print("Server starting...")
