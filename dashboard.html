@@ -1,6 +1,31 @@
 <!DOCTYPE html>
 <html lang="bn">
 <head>
+
+<script>
+(function(){
+    // ✅ সব fetch রিকোয়েস্টে X-Device-Id হেডার অটো যোগ করবে
+    var DEVICE_ID = localStorage.getItem('novax_device_id');
+    if(!DEVICE_ID){
+        DEVICE_ID = 'web-' + Math.random().toString(36).slice(2) + '-' + Date.now();
+        localStorage.setItem('novax_device_id', DEVICE_ID);
+    }
+    var _origFetch = window.fetch;
+    window.fetch = function(url, opts){
+        opts = opts || {};
+        opts.headers = opts.headers || {};
+        try {
+            if (opts.headers instanceof Headers) {
+                opts.headers.set('X-Device-Id', DEVICE_ID);
+            } else {
+                opts.headers['X-Device-Id'] = DEVICE_ID;
+            }
+        } catch(e) {}
+        return _origFetch(url, opts);
+    };
+})();
+</script>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NovaX Automation</title>
