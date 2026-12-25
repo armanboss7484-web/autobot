@@ -505,7 +505,16 @@ def confirm(username):
 def health():
     device_id = _dev()
     phone = _resolve_active(device_id)
-    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None})
+    err = ""
+    if _mongo_db is None:
+        err = "MONGO_URI missing" if not MONGO_URI else "MongoDB connect failed"
+        try:
+            if MONGO_URI:
+                MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000).admin.command("ping")
+                err = "Ping OK but init failed?"
+        except Exception as e:
+            err = str(e)[:180]
+    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None, "mongo_err": err})
 
 @app.route("/dashboard")
 def dashboard():
