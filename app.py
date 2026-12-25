@@ -47,9 +47,11 @@ def _dev():
 
 def _col_accounts():
     _init_mongo()
+    _init_mongo()
     return _mongo_db["accounts"] if _mongo_db is not None else None
 
 def _col_active():
+    _init_mongo()
     _init_mongo()
     return _mongo_db["active"] if _mongo_db is not None else None
 
