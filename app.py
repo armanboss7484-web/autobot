@@ -239,9 +239,27 @@ def tg_auto_select():
                 return jsonify({"ok": True, "active": phone})
     return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
+# ✅ FIX: active phone না থাকলে ডিস্ক থেকে অটো লোড/সিলেক্ট
+def _resolve_active(device_id):
+    ph = _active_map.get(device_id) or _load_active(device_id)
+    if ph:
+        _active_map[device_id] = ph
+        return ph
+    dev_path = _dev_dir(device_id)
+    if os.path.exists(dev_path):
+        for p in os.listdir(dev_path):
+            full = os.path.join(dev_path, p)
+            if not os.path.isdir(full): continue
+            phone = "+" + p
+            if os.path.exists(_sess_path(device_id, phone)):
+                _active_map[device_id] = phone
+                _save_active(device_id, phone)
+                return phone
+    return None
+
 def _client_or_fail():
     device_id = _dev()
-    phone = _active_map.get(device_id) or _load_active(device_id)
+    phone = _resolve_active(device_id)
     if not phone:
         return None, device_id, None, jsonify({"error": "কোনো নাম্বার সিলেক্ট করা নেই"})
     c = get_client(device_id, phone)
@@ -370,7 +388,7 @@ def confirm(username):
 @app.route("/health")
 def health():
     device_id = _dev()
-    phone = _active_map.get(device_id) or _load_active(device_id)
+    phone = _resolve_active(device_id)
     return jsonify({"ok": True, "active": phone or ""})
 
 @app.route("/dashboard")
