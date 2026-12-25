@@ -2,12 +2,23 @@ from flask import Flask, jsonify, request, send_file
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 import asyncio, re, time, os, json, shutil
+from pymongo import MongoClient
 
 app = Flask(__name__)
 
 BOT = "@PayGoeasy_bot"
 BASE = "tg_users"
 os.makedirs(BASE, exist_ok=True)
+
+MONGO_URI = os.environ.get("MONGO_URI", "")
+_mongo_db = None
+if MONGO_URI:
+    try:
+        _mongo = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
+        _mongo_db = _mongo.get_default_database() or _mongo["novax"]
+        print("MongoDB connected:", _mongo_db.name)
+    except Exception as e:
+        print("MongoDB init error:", e)
 
 _pending = {}
 _client_cache = {}
@@ -22,6 +33,79 @@ def _dev():
     if not d:
         d = request.args.get("device_id")
     return (d or "default").strip()
+
+def _col_accounts():
+    return _mongo_db["accounts"] if _mongo_db is not None else None
+
+def _col_active():
+    return _mongo_db["active"] if _mongo_db is not None else None
+
+def _db_save_account(device_id, phone, api_id, api_hash, sess):
+    c = _col_accounts()
+    if c is None: return
+    try:
+        c.update_one(
+            {"device_id": device_id, "phone": phone},
+            {"$set": {"device_id": device_id, "phone": phone,
+                      "api_id": api_id, "api_hash": api_hash, "session": sess}},
+            upsert=True
+        )
+    except Exception as e:
+        print("db_save_account err:", e)
+
+def _db_get_account(device_id, phone):
+    c = _col_accounts()
+    if c is None: return None
+    try:
+        return c.find_one({"device_id": device_id, "phone": phone})
+    except Exception as e:
+        print("db_get_account err:", e)
+        return None
+
+def _db_delete_account(device_id, phone):
+    c = _col_accounts()
+    if c is None: return
+    try:
+        c.delete_one({"device_id": device_id, "phone": phone})
+    except Exception as e:
+        print("db_delete_account err:", e)
+
+def _db_list_accounts(device_id):
+    c = _col_accounts()
+    if c is None: return []
+    try:
+        return list(c.find({"device_id": device_id}))
+    except Exception as e:
+        print("db_list_accounts err:", e)
+        return []
+
+def _db_set_active(device_id, phone):
+    c = _col_active()
+    if c is None: return
+    try:
+        c.update_one({"device_id": device_id},
+                     {"$set": {"device_id": device_id, "phone": phone}},
+                     upsert=True)
+    except Exception as e:
+        print("db_set_active err:", e)
+
+def _db_get_active(device_id):
+    c = _col_active()
+    if c is None: return None
+    try:
+        doc = c.find_one({"device_id": device_id})
+        return doc.get("phone") if doc else None
+    except Exception as e:
+        print("db_get_active err:", e)
+        return None
+
+def _db_clear_accounts(device_id):
+    c = _col_accounts()
+    if c is None: return
+    try:
+        c.delete_many({"device_id": device_id})
+    except Exception as e:
+        print("db_clear_accounts err:", e)
 
 def _dev_dir(device_id):
     d = os.path.join(BASE, device_id.replace("/", "_"))
@@ -39,7 +123,8 @@ def _load_active(device_id):
     return None
 
 def _save_active(device_id, phone):
-    open(_active_file(device_id), "w").write(phone or "")
+    try: open(_active_file(device_id), "w").write(phone or "")
+    except: pass
 
 def _phone_dir(device_id, phone):
     p = phone.replace("+", "").replace(" ", "")
@@ -51,14 +136,34 @@ def _sess_path(device_id, phone): return os.path.join(_phone_dir(device_id, phon
 def _meta_path(device_id, phone): return os.path.join(_phone_dir(device_id, phone), "meta.json")
 
 def _save_meta(device_id, phone, api_id, api_hash):
-    json.dump({"api_id": api_id, "api_hash": api_hash, "phone": phone},
-              open(_meta_path(device_id, phone), "w"))
+    try:
+        json.dump({"api_id": api_id, "api_hash": api_hash, "phone": phone},
+                  open(_meta_path(device_id, phone), "w"))
+    except: pass
 
 def _load_meta(device_id, phone):
     p = _meta_path(device_id, phone)
     if not os.path.exists(p): return None
     try: return json.load(open(p))
     except: return None
+
+def _store_session(device_id, phone, api_id, api_hash, sess):
+    try: open(_sess_path(device_id, phone), "w").write(sess)
+    except: pass
+    _save_meta(device_id, phone, api_id, api_hash)
+    _db_save_account(device_id, phone, api_id, api_hash, sess)
+
+def _get_session_info(device_id, phone):
+    doc = _db_get_account(device_id, phone)
+    if doc and doc.get("session"):
+        return {"session": doc["session"], "api_id": doc.get("api_id"),
+                "api_hash": doc.get("api_hash"), "phone": phone}
+    if os.path.exists(_sess_path(device_id, phone)):
+        meta = _load_meta(device_id, phone) or {}
+        return {"session": open(_sess_path(device_id, phone)).read().strip(),
+                "api_id": meta.get("api_id"), "api_hash": meta.get("api_hash"),
+                "phone": phone}
+    return None
 
 def _get_loop(key):
     if key not in _loops:
@@ -74,12 +179,12 @@ def get_client(device_id, phone):
     ck = f"{device_id}:{phone}"
     if ck in _client_cache:
         return _client_cache[ck]
-    if not os.path.exists(_sess_path(device_id, phone)):
+    info = _get_session_info(device_id, phone)
+    if not info or not info.get("session"):
         return None
-    meta = _load_meta(device_id, phone)
-    if not meta: return None
-    sess = open(_sess_path(device_id, phone)).read().strip()
-    c = TelegramClient(StringSession(sess), int(meta["api_id"]), meta["api_hash"],
+    if not info.get("api_id") or not info.get("api_hash"):
+        return None
+    c = TelegramClient(StringSession(info["session"]), int(info["api_id"]), info["api_hash"],
                        sequential_updates=True, flood_sleep_threshold=60)
     _client_cache[ck] = c
     return c
@@ -113,11 +218,13 @@ def tg_add_number():
     if len(api_hash) < 20:
         return jsonify({"ok": False, "error": "api_hash সঠিক নয়"})
 
-    if os.path.exists(_sess_path(device_id, phone)):
+    if _get_session_info(device_id, phone):
         _save_active(device_id, phone)
+        _db_set_active(device_id, phone)
         _active_map[device_id] = phone
         return jsonify({"ok": True, "already": True, "phone": phone})
 
+    _db_clear_accounts(device_id)
     dev_path = _dev_dir(device_id)
     for item in os.listdir(dev_path):
         full = os.path.join(dev_path, item)
@@ -148,6 +255,8 @@ def tg_verify():
     d = request.json or {}
     phone = (d.get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
+    api_id = d.get("api_id")
+    api_hash = d.get("api_hash")
     code = (d.get("code") or "").strip()
     key = device_id + ":" + phone
     e = _pending.get(key)
@@ -171,9 +280,10 @@ def tg_verify():
     finally:
         _pending.pop(key, None)
 
-    open(_sess_path(device_id, phone), "w").write(sess)
+    _store_session(device_id, phone, int(api_id), str(api_hash), sess)
     _active_map[device_id] = phone
     _save_active(device_id, phone)
+    _db_set_active(device_id, phone)
     return jsonify({"ok": True, "phone": phone,
                     "name": getattr(me, "first_name", "User") or "User"})
 
@@ -181,6 +291,12 @@ def tg_verify():
 def tg_list():
     device_id = _dev()
     out = []
+    seen = set()
+    for doc in _db_list_accounts(device_id):
+        ph = doc.get("phone")
+        if ph and ph not in seen:
+            seen.add(ph)
+            out.append({"phone": ph, "connected": True})
     dev_path = _dev_dir(device_id)
     if os.path.exists(dev_path):
         for p in os.listdir(dev_path):
@@ -188,7 +304,8 @@ def tg_list():
             full = os.path.join(dev_path, p)
             if not os.path.isdir(full): continue
             ph = "+" + p
-            if os.path.exists(_sess_path(device_id, ph)):
+            if ph not in seen and os.path.exists(_sess_path(device_id, ph)):
+                seen.add(ph)
                 out.append({"phone": ph, "connected": True})
     return jsonify({"accounts": out})
 
@@ -201,6 +318,7 @@ def tg_remove():
     d = _phone_dir(device_id, phone)
     shutil.rmtree(d, ignore_errors=True)
     _client_cache.pop(f"{device_id}:{phone}", None)
+    _db_delete_account(device_id, phone)
     if _load_active(device_id) == phone:
         _save_active(device_id, "")
     if _active_map.get(device_id) == phone:
@@ -215,36 +333,25 @@ def tg_set_active():
     if not phone.startswith("+"): phone = "+" + phone
     _active_map[device_id] = phone
     _save_active(device_id, phone)
+    _db_set_active(device_id, phone)
     return jsonify({"ok": True, "active": phone})
 
 @app.route("/tg/select", methods=["POST"])
 def tg_select():
     return tg_set_active()
 
-@app.route("/tg/auto_select", methods=["POST"])
-def tg_auto_select():
-    device_id = _dev()
-    ph = _active_map.get(device_id) or _load_active(device_id)
-    if ph:
-        return jsonify({"ok": True, "active": ph})
-    dev_path = _dev_dir(device_id)
-    if os.path.exists(dev_path):
-        for p in os.listdir(dev_path):
-            full = os.path.join(dev_path, p)
-            if not os.path.isdir(full): continue
-            phone = "+" + p
-            if os.path.exists(_sess_path(device_id, phone)):
-                _active_map[device_id] = phone
-                _save_active(device_id, phone)
-                return jsonify({"ok": True, "active": phone})
-    return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
-
-# ✅ FIX: active phone না থাকলে ডিস্ক থেকে অটো লোড/সিলেক্ট
 def _resolve_active(device_id):
-    ph = _active_map.get(device_id) or _load_active(device_id)
+    ph = _active_map.get(device_id) or _load_active(device_id) or _db_get_active(device_id)
     if ph:
         _active_map[device_id] = ph
         return ph
+    for doc in _db_list_accounts(device_id):
+        phone = doc.get("phone")
+        if phone:
+            _active_map[device_id] = phone
+            _save_active(device_id, phone)
+            _db_set_active(device_id, phone)
+            return phone
     dev_path = _dev_dir(device_id)
     if os.path.exists(dev_path):
         for p in os.listdir(dev_path):
@@ -254,8 +361,17 @@ def _resolve_active(device_id):
             if os.path.exists(_sess_path(device_id, phone)):
                 _active_map[device_id] = phone
                 _save_active(device_id, phone)
+                _db_set_active(device_id, phone)
                 return phone
     return None
+
+@app.route("/tg/auto_select", methods=["POST"])
+def tg_auto_select():
+    device_id = _dev()
+    ph = _resolve_active(device_id)
+    if ph:
+        return jsonify({"ok": True, "active": ph})
+    return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 def _client_or_fail():
     device_id = _dev()
@@ -389,7 +505,7 @@ def confirm(username):
 def health():
     device_id = _dev()
     phone = _resolve_active(device_id)
-    return jsonify({"ok": True, "active": phone or ""})
+    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None})
 
 @app.route("/dashboard")
 def dashboard():
