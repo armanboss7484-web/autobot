@@ -238,6 +238,33 @@ def tg_select():
     return tg_set_active()
 
 def _resolve_active(device_id):
+    # اگر device_id default হয় কিন্তু কিছু না পাওয়া যায়, সব ডিভাইস ঘেঁটে দেখো
+    ph = _active_map.get(device_id) or _load_active(device_id)
+    if ph:
+        _active_map[device_id] = ph
+        return ph
+    dev_path = _dev_dir(device_id)
+    if os.path.exists(dev_path):
+        for p in os.listdir(dev_path):
+            full = os.path.join(dev_path, p)
+            if not os.path.isdir(full): continue
+            phone = "+" + p
+            if os.path.exists(_sess_path(device_id, phone)):
+                _active_map[device_id] = phone
+                _save_active(device_id, phone)
+                return phone
+    # fallback: অন্য যেকোনো ডিভাইসের অ্যাক্টিভ ফোন
+    if os.path.exists(BASE):
+        for dd in os.listdir(BASE):
+            sub = os.path.join(BASE, dd)
+            if not os.path.isdir(sub): continue
+            af = os.path.join(sub, "active.txt")
+            if os.path.exists(af):
+                p2 = open(af).read().strip()
+                if p2: return p2
+    return None
+
+def _resolve_active_orig(device_id):
     ph = _active_map.get(device_id) or _load_active(device_id)
     if ph:
         _active_map[device_id] = ph
