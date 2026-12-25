@@ -519,16 +519,7 @@ def health():
     _init_mongo()
     device_id = _dev()
     phone = _resolve_active(device_id)
-    err = ""
-    if _mongo_db is None:
-        err = "MONGO_URI missing" if not MONGO_URI else "MongoDB connect failed"
-        try:
-            if MONGO_URI:
-                MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000).admin.command("ping")
-                err = "Ping OK but init failed?"
-        except Exception as e:
-            err = str(e)[:180]
-    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None, "mongo_err": err})
+    return jsonify({"ok": True, "active": phone or "", "mongo": _mongo_db is not None})
 
 @app.route("/dashboard")
 def dashboard():
