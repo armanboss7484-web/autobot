@@ -1,2 +1,4 @@
 flask
 telethon
+pymongo
+dnspython
