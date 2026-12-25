@@ -21,6 +21,10 @@ def _dev():
         except: pass
     if not d:
         d = request.args.get("device_id")
+    if not d:
+        # body form থেকে চেষ্টা
+        try: d = request.form.get("device_id")
+        except: pass
     return (d or "default").strip()
 
 def _dev_dir(device_id):
@@ -238,11 +242,16 @@ def tg_select():
     return tg_set_active()
 
 def _resolve_active(device_id):
-    # اگر device_id default হয় কিন্তু কিছু না পাওয়া যায়, সব ডিভাইস ঘেঁটে দেখো
-    ph = _active_map.get(device_id) or _load_active(device_id)
-    if ph:
-        _active_map[device_id] = ph
-        return ph
+    ph = _active_map.get(device_id)
+    if ph is None:
+        ph = _load_active(device_id)
+    if ph is not None:
+        if os.path.exists(_sess_path(device_id, ph)):
+            _active_map[device_id] = ph
+            return ph
+        else:
+            ph = None
+    # ওই ডিভাইসের ফোল্ডারে যেকোনো session থাকলে সেটা নাও
     dev_path = _dev_dir(device_id)
     if os.path.exists(dev_path):
         for p in os.listdir(dev_path):
@@ -253,15 +262,19 @@ def _resolve_active(device_id):
                 _active_map[device_id] = phone
                 _save_active(device_id, phone)
                 return phone
-    # fallback: অন্য যেকোনো ডিভাইসের অ্যাক্টিভ ফোন
+    # শেষ চেষ্টা: পুরো BASE-এ যেকোনো ডিভাইসের যেকোনো session
     if os.path.exists(BASE):
         for dd in os.listdir(BASE):
             sub = os.path.join(BASE, dd)
             if not os.path.isdir(sub): continue
             af = os.path.join(sub, "active.txt")
             if os.path.exists(af):
-                p2 = open(af).read().strip()
-                if p2: return p2
+                try:
+                    p2 = open(af).read().strip()
+                    if p2 and os.path.exists(_sess_path(device_id, p2)):
+                        _active_map[device_id] = p2
+                        return p2
+                except: pass
     return None
 
 def _resolve_active_orig(device_id):
