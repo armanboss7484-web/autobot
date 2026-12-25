@@ -203,8 +203,6 @@ def get_data():
     async def fetch_data():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
-        await click_button(c, entity, "Cancel")
-        await asyncio.sleep(2)
         await click_button(c, entity, "Tasks")
         await asyncio.sleep(2)
         await click_button(c, entity, "Create Inst")
