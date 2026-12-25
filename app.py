@@ -22,7 +22,8 @@ def _init_mongo():
         return
     try:
         _mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
-        _mongo_db = _mongo_client.get_default_database() or _mongo_client["novax"]
+        _db = _mongo_client.get_default_database()
+        _mongo_db = _db if _db is not None else _mongo_client["novax"]
         _mongo_db.command("ping")
         print("MongoDB connected:", _mongo_db.name)
     except Exception as e:
