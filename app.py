@@ -11,14 +11,25 @@ BASE = "tg_users"
 os.makedirs(BASE, exist_ok=True)
 
 MONGO_URI = os.environ.get("MONGO_URI", "")
+_mongo_client = None
 _mongo_db = None
-if MONGO_URI:
+
+def _init_mongo():
+    global _mongo_client, _mongo_db
+    if _mongo_db is not None:
+        return
+    if not MONGO_URI:
+        return
     try:
-        _mongo = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
-        _mongo_db = _mongo.get_default_database() or _mongo["novax"]
+        _mongo_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=8000)
+        _mongo_db = _mongo_client.get_default_database() or _mongo_client["novax"]
+        _mongo_db.command("ping")
         print("MongoDB connected:", _mongo_db.name)
     except Exception as e:
         print("MongoDB init error:", e)
+        _mongo_db = None
+
+_init_mongo()
 
 _pending = {}
 _client_cache = {}
@@ -35,9 +46,11 @@ def _dev():
     return (d or "default").strip()
 
 def _col_accounts():
+    _init_mongo()
     return _mongo_db["accounts"] if _mongo_db is not None else None
 
 def _col_active():
+    _init_mongo()
     return _mongo_db["active"] if _mongo_db is not None else None
 
 def _db_save_account(device_id, phone, api_id, api_hash, sess):
@@ -503,6 +516,7 @@ def confirm(username):
 
 @app.route("/health")
 def health():
+    _init_mongo()
     device_id = _dev()
     phone = _resolve_active(device_id)
     err = ""
