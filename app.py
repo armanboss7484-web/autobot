@@ -370,10 +370,15 @@ def confirm(username):
     async def send_confirm():
         await _ensure_connected(c)
         entity = await c.get_entity(BOT)
-        await asyncio.sleep(1)
-        clicked = await click_button(c, entity, "Account registered")
-        if not clicked:
+        await asyncio.sleep(2)
+        for attempt in range(3):
+            clicked = await click_button(c, entity, "Account registered")
+            if clicked:
+                return True
+            await asyncio.sleep(3)
+        try:
             await c.send_message(entity, "Account registered")
+        except: pass
         return True
     ok = _run(device_id, send_confirm())
     return jsonify({"ok": ok})
