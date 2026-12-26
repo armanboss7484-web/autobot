@@ -6,13 +6,13 @@ import asyncio, re, time, os, json, shutil
 app = Flask(__name__)
 
 BOT = "@PayGoeasy_bot"
-BASE = os.environ.get("TG_DATA_DIR", "tg_users")
+BASE = "tg_users"
 os.makedirs(BASE, exist_ok=True)
 
 _pending = {}
 _client_cache = {}
 _loops = {}
-_active_map = {}
+_active_map = {}   # device_id -> phone
 
 def _dev():
     d = request.headers.get("X-Device-Id")
@@ -21,10 +21,6 @@ def _dev():
         except: pass
     if not d:
         d = request.args.get("device_id")
-    if not d:
-        # body form থেকে চেষ্টা
-        try: d = request.form.get("device_id")
-        except: pass
     return (d or "default").strip()
 
 def _dev_dir(device_id):
@@ -67,19 +63,6 @@ def _load_meta(device_id, phone):
     try: return json.load(open(p))
     except: return None
 
-def _store_session(device_id, phone, api_id, api_hash, sess):
-    try: open(_sess_path(device_id, phone), "w").write(sess)
-    except: pass
-    _save_meta(device_id, phone, api_id, api_hash)
-
-def _get_session_info(device_id, phone):
-    if os.path.exists(_sess_path(device_id, phone)):
-        meta = _load_meta(device_id, phone) or {}
-        return {"session": open(_sess_path(device_id, phone)).read().strip(),
-                "api_id": meta.get("api_id"), "api_hash": meta.get("api_hash"),
-                "phone": phone}
-    return None
-
 def _get_loop(key):
     if key not in _loops:
         _loops[key] = asyncio.new_event_loop()
@@ -94,12 +77,12 @@ def get_client(device_id, phone):
     ck = f"{device_id}:{phone}"
     if ck in _client_cache:
         return _client_cache[ck]
-    info = _get_session_info(device_id, phone)
-    if info is None or not info.get("session"):
+    if not os.path.exists(_sess_path(device_id, phone)):
         return None
-    if not info.get("api_id") or not info.get("api_hash"):
-        return None
-    c = TelegramClient(StringSession(info["session"]), int(info["api_id"]), info["api_hash"],
+    meta = _load_meta(device_id, phone)
+    if not meta: return None
+    sess = open(_sess_path(device_id, phone)).read().strip()
+    c = TelegramClient(StringSession(sess), int(meta["api_id"]), meta["api_hash"],
                        sequential_updates=True, flood_sleep_threshold=60)
     _client_cache[ck] = c
     return c
@@ -133,11 +116,12 @@ def tg_add_number():
     if len(api_hash) < 20:
         return jsonify({"ok": False, "error": "api_hash সঠিক নয়"})
 
-    if _get_session_info(device_id, phone) is not None:
+    if os.path.exists(_sess_path(device_id, phone)):
         _save_active(device_id, phone)
         _active_map[device_id] = phone
         return jsonify({"ok": True, "already": True, "phone": phone})
 
+    # ওই ডিভাইসের আগের সব সেশন মুছে নতুনটা বসাও (এক অ্যাপে একটাই নাম্বার)
     dev_path = _dev_dir(device_id)
     for item in os.listdir(dev_path):
         full = os.path.join(dev_path, item)
@@ -193,7 +177,8 @@ def tg_verify():
     finally:
         _pending.pop(key, None)
 
-    _store_session(device_id, phone, int(api_id), str(api_hash), sess)
+    open(_sess_path(device_id, phone), "w").write(sess)
+    _save_meta(device_id, phone, int(api_id), str(api_hash))
     _active_map[device_id] = phone
     _save_active(device_id, phone)
     return jsonify({"ok": True, "phone": phone,
@@ -211,16 +196,16 @@ def tg_list():
             if not os.path.isdir(full): continue
             ph = "+" + p
             if os.path.exists(_sess_path(device_id, ph)):
-                out.append({"phone": ph, "connected": True})
-    return jsonify({"accounts": out})
+                out.append({"phone": ph, "connected": True,
+                            "active": (ph == _resolve_active(device_id))})
+    return jsonify({"accounts": out, "active": _resolve_active(device_id) or ""})
 
 @app.route("/tg/remove", methods=["POST"])
 def tg_remove():
     device_id = _dev()
     phone = ((request.json or {}).get("phone") or "").strip()
     if not phone.startswith("+"): phone = "+" + phone
-    pdir = _phone_dir(device_id, phone)
-    shutil.rmtree(pdir, ignore_errors=True)
+    shutil.rmtree(_phone_dir(device_id, phone), ignore_errors=True)
     _client_cache.pop(f"{device_id}:{phone}", None)
     if _load_active(device_id) == phone:
         _save_active(device_id, "")
@@ -242,44 +227,8 @@ def tg_select():
     return tg_set_active()
 
 def _resolve_active(device_id):
-    ph = _active_map.get(device_id)
-    if ph is None:
-        ph = _load_active(device_id)
-    if ph is not None:
-        if os.path.exists(_sess_path(device_id, ph)):
-            _active_map[device_id] = ph
-            return ph
-        else:
-            ph = None
-    # ওই ডিভাইসের ফোল্ডারে যেকোনো session থাকলে সেটা নাও
-    dev_path = _dev_dir(device_id)
-    if os.path.exists(dev_path):
-        for p in os.listdir(dev_path):
-            full = os.path.join(dev_path, p)
-            if not os.path.isdir(full): continue
-            phone = "+" + p
-            if os.path.exists(_sess_path(device_id, phone)):
-                _active_map[device_id] = phone
-                _save_active(device_id, phone)
-                return phone
-    # শেষ চেষ্টা: পুরো BASE-এ যেকোনো ডিভাইসের যেকোনো session
-    if os.path.exists(BASE):
-        for dd in os.listdir(BASE):
-            sub = os.path.join(BASE, dd)
-            if not os.path.isdir(sub): continue
-            af = os.path.join(sub, "active.txt")
-            if os.path.exists(af):
-                try:
-                    p2 = open(af).read().strip()
-                    if p2 and os.path.exists(_sess_path(device_id, p2)):
-                        _active_map[device_id] = p2
-                        return p2
-                except: pass
-    return None
-
-def _resolve_active_orig(device_id):
     ph = _active_map.get(device_id) or _load_active(device_id)
-    if ph:
+    if ph and os.path.exists(_sess_path(device_id, ph)):
         _active_map[device_id] = ph
         return ph
     dev_path = _dev_dir(device_id)
@@ -298,8 +247,7 @@ def _resolve_active_orig(device_id):
 def tg_auto_select():
     device_id = _dev()
     ph = _resolve_active(device_id)
-    if ph:
-        return jsonify({"ok": True, "active": ph})
+    if ph: return jsonify({"ok": True, "active": ph})
     return jsonify({"ok": False, "error": "কোনো অ্যাকাউন্ট নেই"})
 
 def _client_or_fail():
@@ -434,12 +382,12 @@ def confirm(username):
 def health():
     device_id = _dev()
     phone = _resolve_active(device_id)
-    return jsonify({"ok": True, "active": phone or "", "mongo": False, "storage": BASE})
+    return jsonify({"ok": True, "active": phone or "", "device": device_id[:8]})
 
 @app.route("/dashboard")
 def dashboard():
     return send_file("dashboard.html")
 
 if __name__ == "__main__":
-    print("Server starting... BASE=", BASE)
+    print("Server starting...")
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
