@@ -254,5 +254,19 @@ setInterval(async () => {
 log("NovaX Dashboard Ready ✓");
 </script>
 
+
+<script>
+window.addEventListener('load', function(){
+    setTimeout(function(){
+        try {
+            if (typeof getDataAndFill === 'function' && !window.getDataAndFill) {
+                window.getDataAndFill = getDataAndFill;
+                console.log('[inject] getDataAndFill exposed to window');
+            }
+        } catch(e){}
+    }, 1000);
+});
+</script>
+
 </body>
 </html>
