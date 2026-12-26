@@ -4,18 +4,30 @@
 
 <script>
 (function(){
-    var _origFetch = window.fetch;
-    window.fetch = function(url, opts){
-        opts = opts || {};
-        opts.headers = opts.headers || {};
-        var DID = 'default';
-        try { DID = localStorage.getItem('novax_device_id') || 'default'; } catch(e){}
-        try {
-            if (opts.headers instanceof Headers) opts.headers.set('X-Device-Id', DID);
-            else opts.headers['X-Device-Id'] = DID;
-        } catch(e){}
-        return _origFetch(url, opts);
-    };
+    try {
+        var _origFetch = window.fetch;
+        window.fetch = function(url, opts){
+            opts = opts || {};
+            opts.headers = opts.headers || {};
+            var did = 'default';
+            try { did = localStorage.getItem('novax_device_id') || 'default'; } catch(e){}
+            try {
+                if (opts.headers instanceof Headers) opts.headers.set('X-Device-Id', did);
+                else opts.headers['X-Device-Id'] = did;
+            } catch(e){}
+            return _origFetch(url, opts);
+        };
+    } catch(e){}
+    try {
+        var _origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function(){
+            try {
+                var did = localStorage.getItem('novax_device_id') || 'default';
+                this.setRequestHeader('X-Device-Id', did);
+            } catch(e){}
+            return _origSend.apply(this, arguments);
+        };
+    } catch(e){}
 })();
 </script>
 
